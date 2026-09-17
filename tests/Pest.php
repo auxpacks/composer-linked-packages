@@ -94,12 +94,27 @@ function git(string $directory, string ...$arguments): string
     return trim($output);
 }
 
-/** @return array{code: int, output: string} */
+/**
+ * Runs the command with stdin as an open pipe holding "y", like an attached terminal would.
+ *
+ * @return array{code: int, output: string}
+ */
 function linkedPackages(string $cwd, string ...$arguments): array
 {
-    $environment = ['NO_COLOR' => '1', 'PATH' => (string) getenv('PATH'), 'HOME' => sys_get_temp_dir(), 'GIT_CONFIG_GLOBAL' => '/dev/null'];
-    $process = proc_open(array_merge([PHP_BINARY, LINKED_PACKAGES_BIN], $arguments), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $cwd, $environment);
+    return linkedPackagesWith([], $cwd, ...$arguments);
+}
+
+/**
+ * @param  array<string, string>  $environment
+ * @return array{code: int, output: string}
+ */
+function linkedPackagesWith(array $environment, string $cwd, string ...$arguments): array
+{
+    $environment += ['NO_COLOR' => '1', 'PATH' => (string) getenv('PATH'), 'HOME' => sys_get_temp_dir(), 'GIT_CONFIG_GLOBAL' => '/dev/null'];
+    $process = proc_open(array_merge([PHP_BINARY, LINKED_PACKAGES_BIN], $arguments), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $cwd, $environment);
+    fwrite($pipes[0], "y\n");
     $output = stream_get_contents($pipes[1]).stream_get_contents($pipes[2]);
+    fclose($pipes[0]);
     fclose($pipes[1]);
     fclose($pipes[2]);
 

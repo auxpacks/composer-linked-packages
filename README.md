@@ -54,6 +54,10 @@ linked-packages --help | --version
 
 Códigos de saída: `0` tudo certo, `1` algum repositório foi pulado ou falhou, `2` uso inválido.
 
+O comando **nunca é interativo**: não faz perguntas e chama o git com a entrada ligada a `/dev/null`,
+`GIT_TERMINAL_PROMPT=0` e SSH em `BatchMode=yes`. Um remoto que exigiria senha ou confirmação de host
+aparece como `git fetch failed` (código `1`) em vez de travar o deploy.
+
 ### No deploy (ex.: Laravel Forge)
 
 ```bash

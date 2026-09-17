@@ -12,7 +12,7 @@ declare(strict_types=1);
 
 namespace LinkedPackages;
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 
 const EXIT_OK = 0;
 const EXIT_PROBLEMS = 1;
@@ -34,11 +34,26 @@ final class Repository
 
 final class Git
 {
-    /** @return array{0: int, 1: string} */
+    /**
+     * Runs git without any chance of prompting: stdin is /dev/null, credential prompts are
+     * disabled and SSH runs in batch mode, so a deploy fails fast instead of hanging.
+     *
+     * @return array{0: int, 1: string}
+     */
     public static function run(string $directory, string ...$arguments): array
     {
         $command = array_merge(['git', '-C', $directory], $arguments);
-        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $environment = getenv();
+        $environment['GIT_TERMINAL_PROMPT'] = '0';
+        $environment['GCM_INTERACTIVE'] = 'never';
+        $environment['GIT_SSH_COMMAND'] = ($environment['GIT_SSH_COMMAND'] ?? 'ssh').' -o BatchMode=yes';
+        $process = proc_open(
+            $command,
+            [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+            null,
+            $environment,
+        );
         if (! is_resource($process)) {
             return [127, 'could not start git'];
         }

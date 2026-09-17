@@ -156,6 +156,30 @@ it('works from another directory with --path', function () {
     expect($result['code'])->toBe(0)->and($result['output'])->toContain('Linked packages of app');
 });
 
+it('runs git without any way to prompt', function () {
+    $this->workspace->repository('alpha', 'alpha');
+    $app = $this->workspace->project('app', Workspace::paths(['../alpha']));
+    $fakeBin = $this->workspace->path.'/fake-bin';
+    $log = $this->workspace->path.'/git-calls.log';
+    mkdir($fakeBin);
+    $realGit = trim((string) shell_exec('command -v git'));
+    file_put_contents("{$fakeBin}/git", implode("\n", [
+        '#!/usr/bin/env bash',
+        'if IFS= read -r -t 1 line; then stdin="read:$line"; else stdin=eof; fi',
+        'echo "prompt=$GIT_TERMINAL_PROMPT ssh=$GIT_SSH_COMMAND stdin=$stdin" >> '.escapeshellarg($log),
+        'exec '.escapeshellarg($realGit).' "$@"',
+        '',
+    ]));
+    chmod("{$fakeBin}/git", 0755);
+
+    $result = linkedPackagesWith(['PATH' => $fakeBin.':'.getenv('PATH'), 'GIT_SSH_COMMAND' => 'ssh -i key'], $app, 'status');
+    $calls = array_filter(explode("\n", (string) file_get_contents($log)));
+
+    expect($result['code'])->toBe(0)
+        ->and($calls)->not->toBeEmpty()
+        ->and($calls)->each->toBe('prompt=0 ssh=ssh -i key -o BatchMode=yes stdin=eof');
+});
+
 it('says so when there is nothing to update', function () {
     $app = $this->workspace->project('app', ['require' => ['php' => '^8.2']]);
 
@@ -178,5 +202,5 @@ it('rejects invalid usage', function (array $arguments, int $code, string $messa
     'missing directory' => [['status', '--path=/does/not/exist'], 2, 'Directory not found'],
     'no composer.json' => [['status'], 2, 'composer.json not found or invalid'],
     'help' => [['--help'], 0, 'linked-packages status'],
-    'version' => [['--version'], 0, 'linked-packages 0.1.0'],
+    'version' => [['--version'], 0, 'linked-packages 0.1.1'],
 ]);
