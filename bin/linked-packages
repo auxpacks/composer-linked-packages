@@ -1,0 +1,399 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/*
+ * linked-packages — keeps the git repositories behind Composer "path" repositories up to date.
+ *
+ * Single file, no dependencies, PHP 8.2+. It never boots the project, so it also works
+ * when the application is broken.
+ */
+
+namespace LinkedPackages;
+
+const VERSION = '0.1.0';
+
+const EXIT_OK = 0;
+const EXIT_PROBLEMS = 1;
+const EXIT_USAGE = 2;
+
+final class Repository
+{
+    /** @param list<string> $sharedWith */
+    public function __construct(
+        public readonly string $root,
+        public readonly array $sharedWith = [],
+    ) {}
+
+    public function name(): string
+    {
+        return basename($this->root);
+    }
+}
+
+final class Git
+{
+    /** @return array{0: int, 1: string} */
+    public static function run(string $directory, string ...$arguments): array
+    {
+        $command = array_merge(['git', '-C', $directory], $arguments);
+        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        if (! is_resource($process)) {
+            return [127, 'could not start git'];
+        }
+        $output = stream_get_contents($pipes[1]).stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+
+        return [proc_close($process), trim((string) $output)];
+    }
+
+    public static function root(string $directory): ?string
+    {
+        [$code, $output] = self::run($directory, 'rev-parse', '--show-toplevel');
+
+        return $code === 0 && $output !== '' ? (realpath($output) ?: $output) : null;
+    }
+
+    public static function output(string $directory, string ...$arguments): string
+    {
+        return self::run($directory, ...$arguments)[1];
+    }
+}
+
+final class Project
+{
+    /** @var array<string, mixed> */
+    private array $composer;
+
+    /** @var list<string> */
+    public array $warnings = [];
+
+    public function __construct(public readonly string $directory)
+    {
+        $file = $directory.'/composer.json';
+        $decoded = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
+        if (! is_array($decoded)) {
+            throw new \RuntimeException("composer.json not found or invalid in {$directory}");
+        }
+        $this->composer = $decoded;
+    }
+
+    public function name(): string
+    {
+        return basename($this->directory);
+    }
+
+    /** @return list<string> */
+    public function pathUrls(): array
+    {
+        $repositories = $this->composer['repositories'] ?? [];
+        $urls = [];
+        foreach (is_array($repositories) ? $repositories : [] as $repository) {
+            if (is_array($repository) && ($repository['type'] ?? null) === 'path' && is_string($repository['url'] ?? null)) {
+                $urls[] = $repository['url'];
+            }
+        }
+
+        return $urls;
+    }
+
+    /** @return list<string> */
+    public function excluded(): array
+    {
+        $exclude = $this->composer['extra']['linked-packages']['exclude'] ?? [];
+
+        return array_values(array_filter(is_array($exclude) ? $exclude : [], 'is_string'));
+    }
+
+    /**
+     * Git roots behind the path repositories, without repetition.
+     *
+     * @return list<string>
+     */
+    public function roots(bool $collectWarnings = false): array
+    {
+        $roots = [];
+        foreach ($this->pathUrls() as $url) {
+            $pattern = str_starts_with($url, '/') ? $url : $this->directory.'/'.$url;
+            $directories = array_values(array_filter(glob($pattern, GLOB_ONLYDIR) ?: [], 'is_dir'));
+            if ($directories === []) {
+                if ($collectWarnings) {
+                    $this->warnings[] = "composer.json declares '{$url}', but no directory matches it";
+                }
+
+                continue;
+            }
+            foreach ($directories as $directory) {
+                $root = Git::root($directory);
+                if ($root === null) {
+                    if ($collectWarnings) {
+                        $this->warnings[] = "'{$directory}' is not inside a git repository";
+                    }
+
+                    continue;
+                }
+                $roots[$root] = true;
+            }
+        }
+
+        $excluded = $this->excluded();
+        $roots = array_filter(
+            array_keys($roots),
+            fn (string $root): bool => ! in_array(basename($root), $excluded, true) && ! in_array($root, $excluded, true),
+        );
+        sort($roots);
+
+        return array_values($roots);
+    }
+}
+
+final class Inspector
+{
+    /** @return list<Repository> */
+    public static function repositories(Project $project, bool $withSiblings): array
+    {
+        $roots = $project->roots(collectWarnings: true);
+        $sharers = $withSiblings ? self::siblingRoots($project) : [];
+
+        return array_map(
+            fn (string $root): Repository => new Repository($root, $sharers[$root] ?? []),
+            $roots,
+        );
+    }
+
+    /** @return array<string, list<string>> root => neighbouring project names */
+    private static function siblingRoots(Project $project): array
+    {
+        $map = [];
+        $self = realpath($project->directory);
+        foreach (glob(dirname($project->directory).'/*/composer.json') ?: [] as $file) {
+            $directory = dirname($file);
+            if (realpath($directory) === $self) {
+                continue;
+            }
+            try {
+                $sibling = new Project($directory);
+            } catch (\RuntimeException) {
+                continue;
+            }
+            foreach ($sibling->roots() as $root) {
+                $map[$root][] = $sibling->name();
+            }
+        }
+
+        return $map;
+    }
+}
+
+final class Output
+{
+    private bool $colors;
+
+    public function __construct()
+    {
+        $this->colors = function_exists('stream_isatty') && stream_isatty(STDOUT) && getenv('NO_COLOR') === false;
+    }
+
+    public function line(string $text = ''): void
+    {
+        fwrite(STDOUT, $text.PHP_EOL);
+    }
+
+    public function error(string $text): void
+    {
+        fwrite(STDERR, $text.PHP_EOL);
+    }
+
+    public function paint(string $text, string $color): string
+    {
+        $codes = ['green' => '32', 'yellow' => '33', 'red' => '31', 'bold' => '1', 'dim' => '2'];
+
+        return $this->colors ? "\e[{$codes[$color]}m{$text}\e[0m" : $text;
+    }
+}
+
+final class Application
+{
+    private const USAGE = <<<'TXT'
+        linked-packages — update the git repositories behind Composer "path" repositories
+
+        Usage:
+          linked-packages status [options]   fetch and report what is behind (changes nothing)
+          linked-packages pull [options]     git pull --ff-only on each repository
+
+        Options:
+          --path=DIR        project directory (default: current directory)
+          --no-siblings     do not look for neighbouring projects sharing a repository
+          -h, --help        show this help
+          -V, --version     show the version
+
+        Repositories with local changes, without upstream or with diverged history are
+        skipped and make the command exit with code 1.
+
+        Optional configuration in the project's composer.json:
+          "extra": { "linked-packages": { "exclude": ["repository-directory-name"] } }
+        TXT;
+
+    public function __construct(private readonly Output $output = new Output) {}
+
+    /** @param list<string> $arguments */
+    public function run(array $arguments): int
+    {
+        $command = null;
+        $path = getcwd() ?: '.';
+        $withSiblings = true;
+
+        foreach ($arguments as $argument) {
+            match (true) {
+                $argument === '-h' || $argument === '--help' => $command = 'help',
+                $argument === '-V' || $argument === '--version' => $command = 'version',
+                $argument === '--no-siblings' => $withSiblings = false,
+                str_starts_with($argument, '--path=') => $path = substr($argument, 7),
+                in_array($argument, ['status', 'pull'], true) && $command === null => $command = $argument,
+                default => $command = 'invalid:'.$argument,
+            };
+        }
+
+        if ($command === 'help' || $command === null) {
+            $this->output->line(self::USAGE);
+
+            return $command === null ? EXIT_USAGE : EXIT_OK;
+        }
+        if ($command === 'version') {
+            $this->output->line('linked-packages '.VERSION);
+
+            return EXIT_OK;
+        }
+        if (str_starts_with($command, 'invalid:')) {
+            $this->output->error('Unknown argument: '.substr($command, 8));
+            $this->output->error('Run "linked-packages --help" for usage.');
+
+            return EXIT_USAGE;
+        }
+
+        $directory = realpath($path);
+        if ($directory === false || ! is_dir($directory)) {
+            $this->output->error("Directory not found: {$path}");
+
+            return EXIT_USAGE;
+        }
+
+        try {
+            $project = new Project($directory);
+        } catch (\RuntimeException $exception) {
+            $this->output->error($exception->getMessage());
+
+            return EXIT_USAGE;
+        }
+
+        $repositories = Inspector::repositories($project, $withSiblings);
+        foreach ($project->warnings as $warning) {
+            $this->output->line($this->output->paint('! ', 'yellow').$warning);
+        }
+        if ($repositories === []) {
+            $this->output->line('No path repositories found in '.$directory.'/composer.json.');
+
+            return EXIT_OK;
+        }
+
+        $this->output->line($this->output->paint("Linked packages of {$project->name()}", 'bold')." ({$command})");
+        $problems = 0;
+        $updated = 0;
+        foreach ($repositories as $repository) {
+            $result = $this->handle($repository, $command === 'pull');
+            $problems += $result === 'problem' ? 1 : 0;
+            $updated += $result === 'updated' ? 1 : 0;
+        }
+
+        $this->output->line();
+        if ($problems > 0) {
+            $this->output->line($this->output->paint("Finished with {$problems} problem(s).", 'red'));
+
+            return EXIT_PROBLEMS;
+        }
+        $this->output->line($this->output->paint(
+            $command === 'pull' ? "Done: {$updated} repository(ies) updated." : 'Check finished.',
+            'green',
+        ));
+
+        return EXIT_OK;
+    }
+
+    /** @return 'ok'|'updated'|'problem' */
+    private function handle(Repository $repository, bool $pull): string
+    {
+        $o = $this->output;
+        $name = $repository->name();
+        $root = $repository->root;
+        $branch = Git::output($root, 'branch', '--show-current');
+        $shared = $repository->sharedWith === [] ? '' : 'also used by: '.implode(', ', $repository->sharedWith);
+
+        [$code, $upstream] = Git::run($root, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}');
+        if ($code !== 0) {
+            $o->line('  '.$o->paint('!', 'yellow')." {$name}: branch '".($branch ?: 'detached')."' has no upstream; skipped");
+
+            return 'problem';
+        }
+        if (Git::run($root, 'fetch', '--quiet')[0] !== 0) {
+            $o->line('  '.$o->paint('✗', 'red')." {$name}: git fetch failed");
+
+            return 'problem';
+        }
+
+        $behind = (int) Git::output($root, 'rev-list', '--count', 'HEAD..'.$upstream);
+        $ahead = (int) Git::output($root, 'rev-list', '--count', $upstream.'..HEAD');
+        $status = Git::output($root, 'status', '--porcelain');
+        $dirty = $status === '' ? 0 : count(explode("\n", $status));
+
+        if (! $pull) {
+            $state = $behind > 0 ? $o->paint("{$behind} commit(s) behind", 'yellow') : $o->paint('up to date', 'green');
+            $extra = ($ahead > 0 ? " · {$ahead} ahead" : '')
+                .($dirty > 0 ? ' · '.$o->paint("{$dirty} local change(s)", 'red') : '')
+                .($shared !== '' ? ' · '.$o->paint($shared, 'dim') : '');
+            $o->line("  • {$name} [{$branch}]: {$state}{$extra}");
+
+            return 'ok';
+        }
+
+        if ($dirty > 0) {
+            $o->line('  '.$o->paint('!', 'yellow')." {$name}: {$dirty} local change(s); pull skipped");
+
+            return 'problem';
+        }
+        $before = Git::output($root, 'rev-parse', '--short', 'HEAD');
+        if ($behind === 0) {
+            $o->line('  '.$o->paint('✓', 'green')." {$name} [{$branch}]: already up to date ({$before})");
+
+            return 'ok';
+        }
+
+        [$code, $message] = Git::run($root, 'pull', '--ff-only', '--quiet');
+        if ($code !== 0) {
+            $o->line('  '.$o->paint('✗', 'red')." {$name}: pull failed (diverged history?)");
+            foreach (explode("\n", $message) as $line) {
+                $o->line('      '.$line);
+            }
+
+            return 'problem';
+        }
+
+        $after = Git::output($root, 'rev-parse', '--short', 'HEAD');
+        $o->line('  '.$o->paint('✓', 'green')." {$name} [{$branch}]: {$before} → {$after} ({$behind} commit(s))");
+        if ($shared !== '') {
+            $o->line('    '.$o->paint('note:', 'yellow')." {$shared} — run their migrations and rebuild their caches");
+        }
+
+        return 'updated';
+    }
+}
+
+if (PHP_VERSION_ID < 80200) {
+    fwrite(STDERR, 'linked-packages requires PHP 8.2 or newer.'.PHP_EOL);
+    exit(EXIT_USAGE);
+}
+
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === realpath(__FILE__)) {
+    exit((new Application)->run(array_slice($argv, 1)));
+}

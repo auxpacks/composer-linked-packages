@@ -1,0 +1,21 @@
+{
+    "name": "prof-anderson-trindade/composer-linked-packages",
+    "description": "Development tooling for linked-packages (the tool itself is bin/linked-packages and has no dependencies).",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.2"
+    },
+    "require-dev": {
+        "pestphp/pest": "^3.8 || ^4.0"
+    },
+    "scripts": {
+        "test": "pest"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    }
+}
