@@ -204,3 +204,26 @@ it('rejects invalid usage', function (array $arguments, int $code, string $messa
     'help' => [['--help'], 0, 'linked-packages status'],
     'version' => [['--version'], 0, 'linked-packages 0.1.1'],
 ]);
+
+it('runs when invoked through the Composer vendor/bin proxy', function () {
+    $directory = $this->workspace->path.'/vendor-bin';
+    mkdir($directory);
+    $source = "#!/usr/bin/env php\n<?php\n\nnamespace Composer;\n\n\$GLOBALS['_composer_bin_dir'] = __DIR__;\n\nreturn include '".LINKED_PACKAGES_BIN."';\n";
+    file_put_contents($directory.'/linked-packages', $source);
+    file_put_contents($directory.'/other-tool', $source);
+    $run = function (string $script, string ...$arguments) {
+        $process = proc_open(array_merge([PHP_BINARY, $script], $arguments), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $this->workspace->path, ['PATH' => (string) getenv('PATH')]);
+        $output = stream_get_contents($pipes[1]).stream_get_contents($pipes[2]);
+
+        return ['code' => proc_close($process), 'output' => $output];
+    };
+
+    $version = $run($directory.'/linked-packages', '--version');
+    $unknown = $run($directory.'/linked-packages', 'bogus');
+    $unrelated = $run($directory.'/other-tool', '--version');
+
+    expect($version['output'])->toContain('linked-packages 0.1.1')
+        ->and($version['code'])->toBe(0)
+        ->and($unknown['code'])->toBe(2)
+        ->and($unrelated['output'])->toBe('');
+});

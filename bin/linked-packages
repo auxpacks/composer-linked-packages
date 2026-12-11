@@ -409,6 +409,8 @@ if (PHP_VERSION_ID < 80200) {
     exit(EXIT_USAGE);
 }
 
-if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === realpath(__FILE__)) {
+// Runs directly, or through the proxy Composer generates in vendor/bin (which includes this file).
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === realpath(__FILE__)
+    || (isset($GLOBALS['_composer_bin_dir']) && basename($_SERVER['SCRIPT_FILENAME'] ?? '') === 'linked-packages')) {
     exit((new Application)->run(array_slice($argv, 1)));
 }
